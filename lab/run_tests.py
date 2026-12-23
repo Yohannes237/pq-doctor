@@ -16,6 +16,8 @@ CASES |= {
     "rst-mlkem@r2": ("mlkem", 2), "drop-mlkem@r3": ("mlkem", 3), "drop-early@r3": ("size", 3),
     "server-single-read": ("no-reassembly", 5), "drop-noicmp@r3": ("size", None),
     "icmp-port@r3": ("size", 3), "icmp-admin@r3": ("size", None),
+    # the routers of the faulty branch are mute: a wide answer is the honest one
+    "drop-size@r3y+ecmp-long+rpfilter": ("size", 4),
     # packet loss, 2 % on each of the 5 links in each direction (about 18 % per round trip)
     "none+loss2": ("none", "-"), "rst-size@r2+loss2": ("size", 2), "rst-mlkem@r4+loss2": ("mlkem", 4),
     "drop-size@r3+loss2": ("size", 3), "drop-mlkem@r1+loss2": ("mlkem", 1),
@@ -44,7 +46,10 @@ def run(case):
     n = (r.get("flows") or {}).get("pq_blocked", 0)
     partial = "+ecmp" in case and "@r3" in case and "r3," not in case
     good &= n == 0 if hop == "-" else 0 < n < 12 if partial else n == 12
-    if hop == "-" or good:
+    wide = bool(loc) and loc["high"] - loc["low"] > 1
+    if good and wide != ("rpfilter" in case):
+        verdict = "WIDE"                        # right, but less precise than it should be
+    elif hop == "-" or good:
         verdict = "PASS" if good else "WRONG"
     else:                                       # admitting ignorance is not lying
         verdict = "UNSURE" if r["cause"] == cause and loc is None else "WRONG"
@@ -55,7 +60,7 @@ only = sys.argv[2] if len(sys.argv) > 2 else ""
 with ThreadPoolExecutor(16) as ex:
     res = list(ex.map(run, [c for c in CASES if (only[1:] not in c if only[:1] == "-" else only in c)] * rounds))
 for case, good, text, t in sorted(res):
-    print(f"{good:<6} {case:<30} {text}  [{t:.0f}s]")
-n = {v: sum(r[1] == v for r in res) for v in ("PASS", "UNSURE", "WRONG", "CRASH")}
+    print(f"{good:<6} {case:<33} {text}  [{t:.0f}s]")
+n = {v: sum(r[1] == v for r in res) for v in ("PASS", "UNSURE", "WIDE", "WRONG", "CRASH")}
 print("\n" + "  ".join(f"{k} {v}" for k, v in n.items()))
-sys.exit(bool(n["WRONG"] or n["CRASH"]))
+sys.exit(bool(n["WIDE"] or n["WRONG"] or n["CRASH"]))

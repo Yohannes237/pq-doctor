@@ -147,7 +147,12 @@ func render(w io.Writer, r *report) {
 		if loc.LastHop {
 			end = " (the last router or the server itself)"
 		}
-		fmt.Fprintf(w, "Location: %s or %s, or an invisible device between them%s\n", name(loc.Low), name(loc.High), end)
+		if loc.High-loc.Low > 1 {
+			fmt.Fprintf(w, "Location: somewhere from %s to %s%s; the routers in between did not answer\n",
+				name(loc.Low), name(loc.High), end)
+		} else {
+			fmt.Fprintf(w, "Location: %s or %s, or an invisible device between them%s\n", name(loc.Low), name(loc.High), end)
+		}
 	} else if r.Note != "" {
 		fmt.Fprintln(w, "Location: unknown -", r.Note)
 	}

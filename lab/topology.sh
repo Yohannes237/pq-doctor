@@ -2,16 +2,22 @@
 # client - r1 - r2 - r3 - r4 - server, one network namespace each.
 # With +ecmp, r2 balances flows between r3 and r3x; with +ecmp-long the second
 # branch is one hop longer (r3x - r3y).
-# usage: topology.sh FAULT[+lossN][+ecmp|+ecmp-long]
+# With +rpfilter, routers drop packets from sources they have no route to. That mutes
+# the ICMP errors of the second branch, which r1 does not know about.
+# usage: topology.sh FAULT[+lossN][+ecmp|+ecmp-long][+rpfilter]
 #   FAULT = none | KIND@rN | KIND@r3,r3x | server-single-read ; N = % per link and direction
 set -eu
-SPEC=$1; FAULT=${SPEC%%+*}; LOSS=0; ECMP=
+SPEC=$1; FAULT=${SPEC%%+*}; LOSS=0; ECMP=; RPF=0
 for o in $(echo "$SPEC" | tr + ' '); do
-  case $o in loss*) LOSS=${o#loss} ;; ecmp) ECMP=r3x ;; ecmp-long) ECMP="r3x r3y" ;; esac
+  case $o in rpfilter) RPF=2 ;; loss*) LOSS=${o#loss} ;; ecmp) ECMP=r3x ;; ecmp-long) ECMP="r3x r3y" ;; esac
 done
 mount -o remount,rw /proc/sys   # container-local; needed for ip_forward
 NODES="client r1 r2 r3 r4 server $ECMP"
-for n in $NODES; do ip netns add $n; ip -n $n link set lo up; done
+for n in $NODES; do
+  ip netns add $n; ip -n $n link set lo up
+  # set explicitly: the default comes from the host and differs between distributions
+  ip netns exec $n sysctl -qw net.ipv4.conf.all.rp_filter=$RPF net.ipv4.conf.default.rp_filter=$RPF
+done
 i=0; prev=client
 for n in r1 r2 r3 r4 server; do
   ip link add l$i-a netns $prev type veth peer name l$i-b netns $n

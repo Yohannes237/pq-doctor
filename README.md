@@ -52,7 +52,8 @@ last hop reached must confirm too: after a loss in the TCP handshake, a stray AC
 further on and pass for the ClientHello.
 
 The answer is usually two neighbouring hops: a device may inspect packets before or after its
-TTL check, and the outside cannot tell which.
+TTL check, and the outside cannot tell which. The range is wider if the routers in between do
+not answer.
 
 ## Limits
 - Silent drops are located on Linux only. On macOS only refusals can be, and that has not been
@@ -72,7 +73,8 @@ TTL check, and the outside cannot tell which.
 
 ## Lab
 A client, four routers and a server in network namespaces, with a fault at a known hop.
-UNSURE means the tool declined to answer; WRONG means it misled you.
+UNSURE means the tool declined to answer, WIDE that the range is right but too large, WRONG
+that it misled you.
 
 ```
 docker build -t pq-doctor-lab lab

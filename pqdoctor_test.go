@@ -11,6 +11,7 @@ import (
 	mrand "math/rand/v2"
 	"net"
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -188,6 +189,19 @@ func TestCombine(t *testing.T) {
 		got, why := combine(c.in)
 		if (got == nil) != (c.want == nil) || got != nil && *got != *c.want || got == nil && why == "" {
 			t.Errorf("combine(%+v) = %+v, %q", c.in, got, why)
+		}
+	}
+}
+
+func TestRenderLocation(t *testing.T) {
+	for _, c := range []struct {
+		low, high int
+		want      string
+	}{{0, 1, "this machine or hop 1"}, {3, 4, "hop 3 or hop 4"}, {2, 6, "from hop 2 to hop 6"}} {
+		var b strings.Builder
+		render(&b, &report{Cause: "size", Location: &location{Low: c.low, High: c.high}})
+		if !strings.Contains(b.String(), c.want) {
+			t.Errorf("%d-%d: %s", c.low, c.high, b.String())
 		}
 	}
 }
