@@ -1,0 +1,26 @@
+name: release
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  draft:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # to create the draft release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ./release.sh "$GITHUB_REF_NAME"
+      - name: Create a draft, to be reviewed and published by hand
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
+            --title "pq-doctor $GITHUB_REF_NAME" --notes-file release/NOTES.md \
+            release/*.tar.gz release/SHA256SUMS

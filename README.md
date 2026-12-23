@@ -32,7 +32,8 @@ go install github.com/Yohannes237/pq-doctor@latest     # Go 1.24 or later
 pq-doctor example.com
 ```
 
-Without Go:
+Or take a binary from the [releases](https://github.com/Yohannes237/pq-doctor/releases), or
+build it yourself:
 
 ```
 ./build.sh                                  # needs only Docker; binaries go to dist/
