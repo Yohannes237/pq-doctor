@@ -2,6 +2,12 @@
 
 Post-quantum TLS fails on your network. **Why, and at which hop?**
 
+![OpenSSL only reports a reset; pq-doctor finds that ML-KEM is blocked around hop 3 or 4](docs/demo.gif)
+
+<sub>A real run in the [lab](#lab), pauses shortened. Regenerate it with `docs/make-demo.sh`.</sub>
+
+It also spots faults that hit only some load-balanced paths:
+
 ```
 $ pq-doctor 10.0.4.2      # in the lab: router 3, on one of two paths, drops ML-KEM
 pq-doctor 10.0.4.2:443 (10.0.4.2)  ClientHello: classic 261 B, X25519MLKEM768 1700 B
