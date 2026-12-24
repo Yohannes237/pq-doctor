@@ -69,44 +69,56 @@ func diagnose(host string, port, maxHops int) (*report, error) {
 		HelloBytes: sizes{len(classic), len(hybrid)},
 	}
 	p := &prober{ip: addr.IP, port: port}
-	if !p.measureRTT(ports[:3]) {
+	if !p.measureRTT(ports) {
 		rep.Cause = "unreachable"
 		return rep, nil
 	}
 
-	// Best of three on one path: a real block fails every time, loss does not.
-	// Any explicit refusal beats silence, as ICMP errors are often rate limited.
-	full := func(sport int, hello []byte, split int) outcome {
-		worst := silent
-		for range 3 {
+	// full sends hello over the whole path until it gets through. A real block
+	// fails every time, loss does not; three tries, or eight if the path loses
+	// packets. An explicit answer beats silence, as ICMP errors are often rate
+	// limited. sure means that it was seen twice.
+	full := func(sport int, hello []byte, split int) (worst outcome, sure bool) {
+		worst = silent
+		seen := 0
+		for try := 0; try < 3 || try < 8 && seen < 2 && p.lossy.Load(); try++ {
 			r := p.send(sport, hello, 2*p.wait, 0, split)
 			if r == ok {
-				return ok
+				return ok, true
 			}
 			if r != silent && r != unmeasured {
 				worst = r
+				seen++
 			}
 		}
-		return worst
+		return worst, seen >= 2
+	}
+	result := func(sport int, hello []byte, split int) outcome {
+		r, _ := full(sport, hello, split)
+		return r
 	}
 
 	// 1. Which paths fail, and is it really about post-quantum?
-	type flow struct{ hybrid, classic outcome }
+	type flow struct {
+		hybrid, classic outcome
+		sure            bool
+	}
 	results := make([]flow, flowCount)
 	var wg sync.WaitGroup
 	for i, sport := range ports {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			results[i].hybrid = full(sport, hybrid, 0)
+			results[i].hybrid, results[i].sure = full(sport, hybrid, 0)
 			if results[i].classic = ok; results[i].hybrid != ok {
-				results[i].classic = full(sport, classic, 0)
+				results[i].classic = result(sport, classic, 0)
 			}
 		}()
 	}
 	wg.Wait()
 	rep.Flows = &flows{Tested: flowCount}
 	var bad []int
+	refuses := map[int]bool{}
 	var how outcome
 	for i, f := range results {
 		if f.classic != ok {
@@ -116,6 +128,7 @@ func diagnose(host string, port, maxHops int) (*report, error) {
 				how = f.hybrid
 			}
 			bad = append(bad, ports[i])
+			refuses[ports[i]] = f.sure && f.hybrid.blocked()
 		}
 	}
 	rep.Flows.PQBlocked = len(bad)
@@ -128,7 +141,7 @@ func diagnose(host string, port, maxHops int) (*report, error) {
 	}
 
 	// 2. What exactly fails on such a path?
-	v := &variants{how, full(bad[0], padded, 0), full(bad[0], classic, 100)}
+	v := &variants{how, result(bad[0], padded, 0), result(bad[0], classic, 100)}
 	rep.Variants = v
 	switch {
 	case v.SplitClassic != ok:
@@ -152,6 +165,7 @@ func diagnose(host string, port, maxHops int) (*report, error) {
 			classic: func(ttl int) outcome { return p.send(sport, classic, p.wait, ttl, 0) },
 			hybrid:  func(ttl int) outcome { return p.send(sport, hybrid, p.wait, ttl, 0) },
 			pause:   icmpPause,
+			refuses: refuses[sport],
 		}, maxHops)
 		traces = append(traces, t)
 		mute := true
@@ -169,16 +183,21 @@ func diagnose(host string, port, maxHops int) (*report, error) {
 	if where != nil {
 		rep.Location = &location{where.low, where.high, where.evidence, where.high == where.dist}
 	}
-	if full(bad[0], classic, 0) != ok {
+	if result(bad[0], classic, 0) != ok {
 		rep.Location, rep.Note = nil, "classic TLS stopped working during the test: rate limited?"
 	}
 	return rep, nil
 }
 
 // measureRTT sets the round-trip time and the time to wait for an answer. It
-// returns false if the server cannot be reached.
+// returns false if the server cannot be reached. Losing a packet adds a second to
+// a connect, so it goes on until one connect is faster than that: too long a wait
+// lets the server time out, which looks like a refusal.
 func (p *prober) measureRTT(ports []int) bool {
-	for _, sport := range ports {
+	for i, sport := range ports {
+		if i >= 3 && p.rtt < 900*time.Millisecond { // also if none succeeded
+			break
+		}
 		start := time.Now()
 		if c, err := p.connect(sport, connectTries, connectTimeout); err == nil {
 			if rtt := time.Since(start); p.rtt == 0 || rtt < p.rtt {

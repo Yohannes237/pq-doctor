@@ -53,10 +53,10 @@ not, 2 error.
    brackets the blocking device. One source port is reused throughout: same port, same path.
    A second failing port cross-checks the result.
 
-A refusal must repeat to count. Silence counts only if the same router answers for a classic
-ClientHello right after, twice; it could otherwise be packet loss or ICMP rate limiting. The
-last hop reached must confirm too: after a loss in the TCP handshake, a stray ACK can expire
-further on and pass for the ClientHello.
+A refusal must repeat to count. Silence counts only if the same router repeatedly answers for a
+classic ClientHello right after; it could otherwise be packet loss or ICMP rate limiting. The
+more loss, the more repetitions. The last hop reached must confirm too: after a loss in the TCP
+handshake, a stray ACK can expire further on and pass for the ClientHello.
 
 The answer is usually two neighbouring hops: a device may inspect packets before or after its
 TTL check, and the outside cannot tell which. The range is wider if the routers in between do
@@ -72,9 +72,8 @@ not answer.
 - A device that waits for the whole ClientHello and then drops it silently may be misplaced.
 - Per-packet load balancing, and NATs that change source ports between connections, defeat
   path pinning. Not in the lab.
-- Under heavy loss a single path can be misplaced; the second usually exposes it, but only if
-  two paths fail.
-- Locating takes about 5 to 30 s in the lab, up to 90 s under heavy loss.
+- Heavy packet loss makes it slower, and a wrong answer is unlikely rather than impossible.
+- Locating takes about 5 to 30 s in the lab, up to 2 min under heavy loss.
 - IPv4 and TCP only. No Windows.
 - Never tested against a real commercial firewall.
 

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -31,6 +32,8 @@ type prober struct {
 	port int
 	rtt  time.Duration // of a TCP connect
 	wait time.Duration // for an answer
+
+	lossy atomic.Bool // a TCP handshake was slow or failed: the path loses packets
 }
 
 const (
@@ -82,7 +85,11 @@ func (p *prober) send(sport int, hello []byte, wait time.Duration, ttl, split in
 		// ClientHello. So give up before the one second retransmission timer.
 		tries, timeout = 12, p.rtt+700*time.Millisecond
 	}
+	start := time.Now()
 	c, err := p.connect(sport, tries, timeout)
+	if err != nil || time.Since(start) > p.rtt+700*time.Millisecond {
+		p.lossy.Store(true)
+	}
 	if err != nil {
 		return unmeasured
 	}

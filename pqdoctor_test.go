@@ -101,7 +101,7 @@ func (f fakeNet) path() path {
 		}
 		reached := ttl > f.dev || ttl == f.dev && f.early
 		switch {
-		case hybrid && reached && f.answer == silent && mrand.Float64() < f.stray:
+		case hybrid && reached && mrand.Float64() < f.stray:
 			return expired
 		case hybrid && reached:
 			return f.answer
@@ -116,6 +116,7 @@ func (f fakeNet) path() path {
 		classic: func(ttl int) outcome { return send(ttl, false) },
 		hybrid:  func(ttl int) outcome { return send(ttl, true) },
 		pause:   func() {},
+		refuses: f.answer.blocked(),
 	}
 }
 
@@ -160,19 +161,24 @@ func TestLocateICMPLookalike(t *testing.T) {
 
 func TestLocateUnderLoss(t *testing.T) {
 	const runs = 20000
-	wrong, unknown := 0, 0
-	for i := range runs {
-		f := fakeNet{dist: 6, dev: 1 + i%5, answer: []outcome{reset, silent}[i%2], loss: 0.05, stray: 0.03}
-		p := locate(f.path(), 12).place
-		if p == nil {
-			unknown++
-		} else if f.dev < p.low || f.dev > p.high {
-			wrong++
+	for _, answer := range []outcome{reset, silent} {
+		for _, loss := range []float64{0, 0.05, 0.2} {
+			wrong, unknown := 0, 0
+			for i := range runs {
+				f := fakeNet{dist: 6, dev: 1 + i%5, answer: answer, loss: loss, stray: 0.03}
+				p := locate(f.path(), 12).place
+				if p == nil {
+					unknown++
+				} else if f.dev < p.low || f.dev > p.high {
+					wrong++
+				}
+			}
+			t.Logf("%s, %2.0f%% lost, 3%% stray: %.2f%% wrong, %.2f%% unknown", answer, 100*loss,
+				100*float64(wrong)/runs, 100*float64(unknown)/runs)
+			if wrong > runs/200 || unknown > runs/20 {
+				t.Errorf("%s at %.0f%% loss: %d wrong, %d unknown out of %d", answer, 100*loss, wrong, unknown, runs)
+			}
 		}
-	}
-	t.Logf("5%% lost, 3%% stray: %.2f%% wrong, %.2f%% unknown", 100*float64(wrong)/runs, 100*float64(unknown)/runs)
-	if wrong > runs/100 {
-		t.Errorf("%d wrong locations out of %d", wrong, runs)
 	}
 }
 

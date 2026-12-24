@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"time"
 )
 
@@ -24,6 +25,7 @@ type trace struct {
 type path struct {
 	classic, hybrid func(ttl int) outcome
 	pause           func() // outlasts the usual limit of one ICMP message per second
+	refuses         bool   // with a full TTL, the hybrid hello gets a refusal
 }
 
 const (
@@ -35,17 +37,29 @@ func icmpPause() { time.Sleep(1100 * time.Millisecond) }
 
 // locate walks one path.
 //
-// An ICMP expiry or a repeated reset is proof. Silence is not: it can be packet
-// loss or ICMP rate limiting. It counts only if, twice, the same router answers
-// for the classic hello right after staying silent for the hybrid one.
+// An ICMP expiry or a refusal is evidence, and must repeat as either can be a
+// stray. Silence is weaker: it can be packet loss or ICMP rate limiting. It
+// counts only if the same router repeatedly answers for the classic hello right
+// after staying silent for the hybrid one, more often if this path loses packets.
+// And if the device is known to refuse, the hello did reach it: silence on the
+// way can only be loss.
 func locate(p path, maxHops int) trace {
 	t := trace{classic: map[int]outcome{}, hybrid: map[int]outcome{}}
 	expiries := false
+	probes, lost := 0, 0 // classic probes to hops that do report expiry
 	for t.dist = 1; t.dist <= maxHops; t.dist++ {
 		r := p.classic(t.dist)
-		if r == silent || r == unmeasured {
+		retried := r == silent || r == unmeasured
+		if retried {
 			p.pause()
 			r = p.classic(t.dist)
+		}
+		if r == expired {
+			probes++
+			if retried {
+				probes++
+				lost++
+			}
 		}
 		t.classic[t.dist] = r
 		expiries = expiries || r == expired
@@ -64,36 +78,65 @@ func locate(p path, maxHops int) trace {
 		t.classic[t.dist] = ok
 	}
 
-	blocks := func(ttl int) bool { // a blocking device refuses every time
-		n := 0
-		for range 3 {
-			if p.hybrid(ttl).blocked() {
-				n++
+	// passes tells whether the hybrid hello really gets to expire at hop h rather
+	// than being refused before. Two answers of a kind decide.
+	passes := func(h int) bool {
+		blocked, alive := 0, 0
+		for range 6 {
+			switch r := p.hybrid(h); {
+			case r.blocked():
+				blocked++
+			case r == expired:
+				alive++
+			}
+			if blocked == 2 || alive == 2 {
+				break
 			}
 		}
-		return n >= 2
+		return blocked < 2
 	}
-	// settle measures hop h until the answer can be trusted. It returns silent
-	// only with proof, and unmeasured if there is too much loss.
-	settle := func(h int) outcome {
+	// confirmations is how many misleading silences in a row are less likely than
+	// one in a thousand, given the loss seen so far.
+	confirmations := func() int {
+		rate := (float64(lost) + 0.5) / float64(probes+2)
+		return min(8, max(2, int(math.Ceil(math.Log(0.001)/math.Log(rate)))))
+	}
+	// settle measures hop h until the answer can be trusted. seen is the number
+	// of expiries already reported there. It returns silent only with proof, and
+	// unmeasured if there is too much loss.
+	settle := func(h, seen int) outcome {
 		r := p.hybrid(h)
-		if r.blocked() && !blocks(h) {
+		if r.blocked() && passes(h) {
 			r = p.hybrid(h)
+		}
+		if p.refuses {
+			for try := 0; try < 2 && (r == silent || r == unmeasured); try++ {
+				p.pause()
+				r = p.hybrid(h)
+			}
+			return r
 		}
 		if (r != silent && r != unmeasured) || t.classic[h] != expired {
 			return r
 		}
-		for try, good := 0, 0; try < 6; try++ {
+		// Weigh expiries against silences: a stray must not outvote them.
+		for alive, good, try := seen, 0, 0; try < 20; try++ {
 			p.pause()
-			if r = p.hybrid(h); r == unmeasured {
-				continue
-			} else if r != silent {
-				return r
-			}
-			if p.classic(h) == expired {
-				if good++; good == 2 {
+			switch r = p.hybrid(h); r {
+			case unmeasured:
+			case silent:
+				probes++
+				if p.classic(h) != expired {
+					lost++
+				} else if good++; good >= confirmations()+2*(alive-seen) {
 					return silent
 				}
+			case expired:
+				if alive++; alive >= 2 && alive > good {
+					return expired
+				}
+			default:
+				return r
 			}
 		}
 		return unmeasured
@@ -106,10 +149,7 @@ func locate(p path, maxHops int) trace {
 				continue
 			}
 			p.pause()
-			r := p.hybrid(a)
-			if r != expired {
-				r = settle(a)
-			}
+			r := settle(a, 1)
 			switch t.hybrid[a] = r; r {
 			case expired:
 				t.place = &place{a, h, "silence", t.dist}
@@ -124,10 +164,9 @@ func locate(p path, maxHops int) trace {
 		t.place = &place{0, h, "silence", t.dist}
 		return t
 	}
-	alive := 0 // furthest hop that seems to have received the hybrid hello
 	for h := 1; h <= t.dist; h++ {
-		r := settle(h)
-		if t.classic[h] == expired {
+		r := settle(h, 0)
+		if t.classic[h] == expired && !p.refuses {
 			switch r {
 			case silent:
 				t.hybrid[h] = silent
@@ -144,10 +183,8 @@ func locate(p path, maxHops int) trace {
 			// an ICMP error that the socket API does not tell apart
 			t.why = lookalike
 			return t
-		case r == expired:
-			alive = h
 		case r.blocked():
-			for h-1 > alive && blocks(h-1) {
+			for h > 1 && !passes(h-1) {
 				h--
 				t.hybrid[h] = r
 			}
@@ -157,6 +194,10 @@ func locate(p path, maxHops int) trace {
 			t.why = "the failure is not reproducible"
 			return t
 		}
+	}
+	if p.refuses {
+		t.why = "the failure is not reproducible"
+		return t
 	}
 	if !expiries {
 		t.why = "silent drop, and no router reported an expired packet"
@@ -182,8 +223,8 @@ func combine(traces []trace) (*place, string) {
 			best = p // same place, narrower
 		case p.dist == best.dist && p.low <= best.low && p.high >= best.high:
 		default:
-			return nil, fmt.Sprintf("two failing paths are blocked at different places: hops %d-%d and hops %d-%d",
-				best.low, best.high, p.low, p.high)
+			return nil, fmt.Sprintf("two failing paths are blocked at different places: hops %d-%d (%s) and hops %d-%d (%s)",
+				best.low, best.high, best.evidence, p.low, p.high, p.evidence)
 		}
 	}
 	if best != nil {
